@@ -1,0 +1,20 @@
+# секреты и данные
+.env
+data.db
+*.db
+
+# загрузки и локальные данные
+storage/
+
+# зависимости / сборка
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# редакторы / ОС
+.idea/
+.vscode/
+.DS_Store
