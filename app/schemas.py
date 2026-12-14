@@ -80,6 +80,11 @@ class StageStatusIn(BaseModel):
     status: str = Field(pattern="^(not_started|in_progress|done)$")
 
 
+# --- Саммари учителя ---
+class SummaryIn(BaseModel):
+    student_id: int
+
+
 # --- Черновик ---
 class DraftIn(BaseModel):
     content: str = Field(max_length=100_000)

@@ -8,9 +8,9 @@
 - /api/student/* — чеклист, чат с агентом, источники, черновик, квоты
 - /api/health    — статус сервиса (режим LLM, версия)
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
@@ -29,9 +29,10 @@ from app.schemas import (
     RegisterIn,
     StageStatusIn,
     StudentOut,
+    SummaryIn,
     TokenOut,
 )
-from app.models import Draft, Message, Project, StageProgress, Student, Teacher, TeacherSession
+from app.models import Draft, Message, Project, Remark, Source, StageProgress, Student, Summary, Teacher, TeacherSession, Usage
 from app.stages import STAGE_KEYS, stages_with_status
 
 app = FastAPI(title="Агент сопровождения проектной работы", version="0.1.0")
@@ -398,3 +399,245 @@ def save_draft(
     db.commit()
     db.refresh(draft)
     return draft
+
+
+# ============ Проверка черновика и замечания агента ============
+
+
+@app.post("/api/student/draft/check")
+def check_draft(
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """Агент проверяет черновик: логика, полнота, оформление → сохраняет замечания."""
+    limits.check_limits(db, student.token)
+    draft = db.query(Draft).filter(Draft.student_id == student.id).first()
+    if not draft or not draft.content.strip():
+        raise HTTPException(400, "Черновик пуст — напиши текст и проверь ещё раз")
+
+    project = db.get(Project, student.project_id)
+    ctx = context.build_context(db, student, project, "check")
+    request_text = (
+        "Проверь черновик проекта. Дай 3–5 конкретных замечаний: логика рассуждения, "
+        "полнота (пропуски, незакрытые вопросы), оформление. Каждое замечание — с новой строки, "
+        "начни с номера. Не переписывай текст и не пиши общих слов."
+    )
+    try:
+        reply, tokens = llm.chat(
+            [{"role": "user", "text": request_text}],
+            context=ctx + "\n\nЧЕРНОВИК УЧЕНИКА:\n" + draft.content[:6000],
+        )
+    except llm.LLMError as e:
+        raise HTTPException(502, f"ИИ-сервис вернул ошибку: {e}")
+    except Exception:
+        raise HTTPException(502, "ИИ-сервис временно недоступен, попробуй ещё раз чуть позже")
+
+    lines = [ln.strip() for ln in reply.splitlines() if ln.strip()][:8]
+    remarks = []
+    for ln in lines:
+        r = Remark(student_id=student.id, rtype="logic", text=ln[:1000])
+        db.add(r)
+        remarks.append(r)
+    limits.record_usage(db, student.token, tokens, endpoint="check")
+    db.commit()
+    return {
+        "remarks": [
+            {"id": r.id, "text": r.text, "resolved": r.resolved, "created_at": r.created_at}
+            for r in remarks
+        ],
+        "quotas": limits.quotas(db, student.token),
+    }
+
+
+@app.get("/api/student/remarks")
+def list_remarks(
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Remark)
+        .filter(Remark.student_id == student.id)
+        .order_by(Remark.created_at.desc())
+        .limit(30)
+        .all()
+    )
+    return [
+        {"id": r.id, "rtype": r.rtype, "text": r.text, "resolved": r.resolved, "created_at": r.created_at}
+        for r in rows
+    ]
+
+
+@app.post("/api/student/remarks/{remark_id}/resolve")
+def resolve_remark(
+    remark_id: int,
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    r = db.get(Remark, remark_id)
+    if not r or r.student_id != student.id:
+        raise HTTPException(404, "Замечание не найдено")
+    r.resolved = 1
+    db.commit()
+    return {"id": r.id, "resolved": 1}
+
+
+# ============ Саммари для учителя ============
+
+
+@app.post("/api/projects/{project_id}/summary")
+def make_summary(
+    project_id: int,
+    body: SummaryIn,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Генерирует сводку для учителя: этапы, активность, где застрял, рекомендация."""
+    project = _get_own_project(db, teacher, project_id)
+    student = db.get(Student, body.student_id)
+    if not student or student.project_id != project.id:
+        raise HTTPException(404, "Ученик не найден")
+    tkey = f"teacher:{teacher.id}"  # у Teacher нет token — квоты считаем по ключу учителя
+    limits.check_limits(db, tkey)
+
+    rows = db.query(StageProgress).filter(StageProgress.student_id == student.id).all()
+    progress = {r.stage_key: r.status for r in rows}
+    stages_line = (
+        ", ".join(f"{k}={v}" for k, v in progress.items()) or "этапы ещё не отмечены"
+    )
+    msgs = (
+        db.query(Message)
+        .filter(Message.student_id == student.id)
+        .order_by(Message.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    msgs = list(reversed(msgs))
+    msgs_line = "\n".join(f"{m.role}: {m.text[:200]}" for m in msgs) or "сообщений нет"
+    draft = db.query(Draft).filter(Draft.student_id == student.id).first()
+    draft_line = (draft.content[:1500] if draft and draft.content.strip() else "пусто")
+
+    data = (
+        f"Ученик: {student.nickname}\nЭтапы: {stages_line}\n"
+        f"Последние сообщения:\n{msgs_line}\nЧерновик (фрагмент):\n{draft_line}"
+    )
+    try:
+        reply, tokens = llm.chat(
+            [{"role": "user", "text": (
+                "Сделай краткую сводку для учителя (до 120 слов): кто на каком этапе, что сделано, "
+                "где застрял, одна рекомендация. По делу, без воды."
+            )}],
+            context=data,
+        )
+    except llm.LLMError as e:
+        raise HTTPException(502, f"ИИ-сервис вернул ошибку: {e}")
+    except Exception:
+        raise HTTPException(502, "ИИ-сервис временно недоступен, попробуй ещё раз чуть позже")
+
+    s = Summary(project_id=project.id, student_id=student.id, text=reply)
+    db.add(s)
+    limits.record_usage(db, tkey, tokens, endpoint="summary")
+    db.commit()
+    return {"id": s.id, "student_id": student.id, "text": s.text, "created_at": s.created_at}
+
+
+@app.get("/api/projects/{project_id}/summaries")
+def list_summaries(
+    project_id: int,
+    student_id: int = 0,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    project = _get_own_project(db, teacher, project_id)
+    q = db.query(Summary).filter(Summary.project_id == project.id)
+    if student_id:
+        q = q.filter(Summary.student_id == student_id)
+    rows = q.order_by(Summary.created_at.desc()).limit(50).all()
+    return [
+        {"id": s.id, "student_id": s.student_id, "text": s.text, "created_at": s.created_at}
+        for s in rows
+    ]
+
+
+# ============ Экспорт PDF и статистика ============
+
+
+@app.get("/api/student/export/pdf")
+def export_pdf(
+    student: Student = Depends(get_current_student),
+    db: Session = Depends(get_db),
+):
+    """PDF-экспорт проекта: этапы, черновик, замечания, библиография."""
+    from app.export import build_project_pdf
+
+    project = db.get(Project, student.project_id)
+    rows = db.query(StageProgress).filter(StageProgress.student_id == student.id).all()
+    progress = {r.stage_key: r.status for r in rows}
+    stages = stages_with_status(progress)
+    draft = db.query(Draft).filter(Draft.student_id == student.id).first()
+    remarks = (
+        db.query(Remark)
+        .filter(Remark.student_id == student.id)
+        .order_by(Remark.created_at.asc())
+        .all()
+    )
+    sources = (
+        db.query(Source)
+        .filter(Source.student_id == student.id)
+        .order_by(Source.created_at.asc())
+        .all()
+    )
+    pdf_bytes = build_project_pdf(
+        project_title=project.title,
+        nickname=student.nickname,
+        stages=stages,
+        draft_text=draft.content if draft else "",
+        remarks=[{"text": r.text, "resolved": r.resolved} for r in remarks],
+        sources=[{"filename": s.filename, "created_at": s.created_at} for s in sources],
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="project_{student.id}.pdf"'},
+    )
+
+
+@app.get("/api/projects/{project_id}/stats")
+def project_stats(
+    project_id: int,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    project = _get_own_project(db, teacher, project_id)
+    students = db.query(Student).filter(Student.project_id == project.id).all()
+    day_start = datetime.utcnow() - timedelta(days=1)
+    out = []
+    for st in students:
+        req_total = (
+            db.query(Usage).filter(Usage.user_key == st.token).count()
+        )
+        req_day = (
+            db.query(Usage)
+            .filter(Usage.user_key == st.token, Usage.created_at >= day_start)
+            .count()
+        )
+        progress_rows = (
+            db.query(StageProgress).filter(StageProgress.student_id == st.id).all()
+        )
+        done = sum(1 for r in progress_rows if r.status == "done")
+        out.append(
+            {
+                "id": st.id,
+                "nickname": st.nickname,
+                "requests_today": req_day,
+                "requests_total": req_total,
+                "stages_done": done,
+                "last_active": st.last_active,
+            }
+        )
+    return {
+        "limits": {
+            "per_min": config.LLM_LIMIT_PER_MIN,
+            "per_day": config.LLM_LIMIT_PER_DAY,
+        },
+        "students": out,
+    }

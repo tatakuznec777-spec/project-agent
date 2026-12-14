@@ -152,7 +152,7 @@ def chat(user_messages: list[dict], context: str, max_tokens: int = 700) -> tupl
     Порядок моделей: уже проверенная → настроенная (.env) → реальный список ключа
     (GET /v1/models) → резервные кандидаты. При 404 про модель — следующая.
     """
-    global _active_model
+    global _active_model  # чтение кэша и запись рабочей модели — через global
     if _demo_mode():
         return _demo_reply(user_messages, context), 0
 
