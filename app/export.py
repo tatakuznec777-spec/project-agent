@@ -32,7 +32,7 @@ class _PDF(FPDF):
         self.set_font("DejaVu", size=8)
         self.set_text_color(140, 140, 140)
         title = self.project_title[:48]
-        self.cell(0, 10, f"«Агент сопровождения проектной работы» · {title} · стр. {self.page_no()}",
+        self.cell(0, 10, f"«ПроГи - Агент сопровождения проектной работы» · {title} · стр. {self.page_no()}",
                   align="C")
 
 

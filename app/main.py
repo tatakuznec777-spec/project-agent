@@ -35,7 +35,7 @@ from app.schemas import (
 from app.models import Draft, Message, Project, Remark, Source, StageProgress, Student, Summary, Teacher, TeacherSession, Usage
 from app.stages import STAGE_KEYS, stages_with_status
 
-app = FastAPI(title="Агент сопровождения проектной работы", version="0.1.0")
+app = FastAPI(title="ПроГи - Агент сопровождения проектной работы", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
