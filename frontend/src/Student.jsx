@@ -348,6 +348,17 @@ export default function Student() {
           </div>
           <div className="row">
             <span className="chip green">Готово {doneCount}/7</span>
+            <button
+              className="btn ghost sm"
+              title="Выйти и войти другим именем — чат будет пустым"
+              onClick={() => {
+                localStorage.removeItem("pa_s");
+                setStoken("");
+                setData(null);
+              }}
+            >
+              Сменить участника
+            </button>
             <button className="btn orange" onClick={exportPdf}>⬇ Экспорт PDF</button>
           </div>
         </div>

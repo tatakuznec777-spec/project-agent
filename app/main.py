@@ -8,6 +8,7 @@
 - /api/student/* — чеклист, чат с агентом, источники, черновик, квоты
 - /api/health    — статус сервиса (режим LLM, версия)
 """
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile
@@ -35,7 +36,7 @@ from app.schemas import (
 from app.models import Draft, Message, Project, Remark, Source, StageProgress, Student, Summary, Teacher, TeacherSession, Usage
 from app.stages import STAGE_KEYS, stages_with_status
 
-app = FastAPI(title="ПроГи - Агент сопровождения проектной работы", version="0.1.0")
+app = FastAPI(title="ПроГи — агент сопровождения проектной работы", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -280,6 +281,23 @@ def set_stage(
     return {"stage_key": body.stage_key, "status": body.status}
 
 
+# --- Страховка фасилитации: ловим готовые формулировки цели в ответе модели ---
+_GOAL_LINE = re.compile(
+    r"(?im)^\s*(?:цель|гипотеза|исследовательский\s+вопрос)(?:\s+проекта)?\s*[:：]"
+    r"|^\s*[«\"'“]?\s*(?:изучить|исследовать|провести|выяснить|определить|установить|проанализировать)\b"
+)
+_GOAL_PHRASE = re.compile(
+    r"(?i)(можно\s+сформулировать\s+так|попробуй\s+сформулировать\s+цель|"
+    r"сформулируем\s+цель|цель\s+должна\s+быть\s*:|вот\s+вариант(?:ы)?\s+цели|"
+    r"предлагаю\s+такую\s+цель|напиши\s+цель\s+примерно\s+так)"
+)
+
+
+def _ready_goal(text: str) -> bool:
+    """Эвристика: ответ содержит готовую цель/гипотезу — нарушение принципа фасилитатора."""
+    return bool(_GOAL_LINE.search(text) or _GOAL_PHRASE.search(text))
+
+
 @app.post("/api/student/chat", response_model=ChatOut)
 def chat(
     body: ChatIn,
@@ -307,11 +325,36 @@ def chat(
     db.add(Message(student_id=student.id, stage_key=body.stage_key, role="user", text=body.message))
     db.commit()
 
+    user_turns = [{"role": m.role, "text": m.text} for m in history] + [
+        {"role": "user", "text": body.message}
+    ]
     try:
-        reply, tokens = llm.chat(
-            [{"role": m.role, "text": m.text} for m in history] + [{"role": "user", "text": body.message}],
-            context=ctx,
-        )
+        reply, tokens = llm.chat(user_turns, context=ctx)
+        if _ready_goal(reply):
+            # модель всё же выдала готовую цель — одна повторная попытка с корректировкой
+            corrected, tokens2 = llm.chat(
+                user_turns
+                + [
+                    {"role": "assistant", "text": reply},
+                    {
+                        "role": "user",
+                        "text": (
+                            "Ты нарушил главное правило: готовые цели запрещены. "
+                            "Не формулируй цель сам. Попроси ученика написать СВОЙ вариант цели "
+                            "по ответам на твои вопросы и скажи, что проверишь его."
+                        ),
+                    },
+                ],
+                context=ctx,
+            )
+            tokens += tokens2
+            if _ready_goal(corrected):
+                reply = (
+                    "Сформулируй цель своими словами — я проверю, помогу точнее "
+                    "и подтвержу, когда черновик будет готов."
+                )
+            else:
+                reply = corrected
     except llm.LLMError as e:
         raise HTTPException(502, f"ИИ-сервис вернул ошибку: {e}")
     except Exception:
