@@ -14,15 +14,37 @@ import time
 import uuid
 
 import requests
+import urllib3
 
 from app import config
+
+# SSL-проверка отключена осознанно (цепочка подписана НУЦ Минцифры) — глушим шум предупреждений
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 _TOKEN_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 _API_BASE = "https://api.giga.chat/v1"
 
+# Резервные кандидаты, если GET /v1/models недоступен
+# (старое имя "GigaChat" на api.giga.chat отвечает 404 No such model).
+_MODEL_CANDIDATES = (
+    "GigaChat-3-Ultra",  # freemium для физлиц
+    "GigaChat-2-Max",
+    "GigaChat-2-Pro",
+    "GigaChat-2",
+    "GigaChat",
+)
+
+
+class LLMError(RuntimeError):
+    """Ошибка внешнего LLM-сервиса. Текст безопасен для показа (без ключей и токенов)."""
+
+
 _lock = threading.Lock()
 _token: str | None = None
 _token_expires_at: float = 0.0
+_active_model: str | None = None       # запоминаем модель, которая ответила
+_discovered_models: list[str] | None = None  # кэш списка моделей ключа
+
 
 # ---------------------------------------------------------------------------
 # Системный промпт: роль фасилитатора и жёсткие запреты
@@ -66,32 +88,71 @@ def _get_token() -> str:
     with _lock:
         if _token and time.time() < _token_expires_at - 60:
             return _token
-        resp = requests.post(
-            _TOKEN_URL,
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept": "application/json",
-                "RqUID": str(uuid.uuid4()),
-                "Authorization": f"Basic {config.GIGACHAT_AUTH_KEY}",
-            },
-            data={"scope": "GIGACHAT_API_PERS"},
-            timeout=30,
+        try:
+            resp = requests.post(
+                _TOKEN_URL,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "RqUID": str(uuid.uuid4()),
+                    "Authorization": f"Basic {config.GIGACHAT_AUTH_KEY}",
+                },
+                data={"scope": "GIGACHAT_API_PERS"},
+                timeout=30,
+                verify=config.GIGACHAT_SSL_VERIFY,
+            )
+        except requests.RequestException as e:
+            raise LLMError(f"сеть недоступна при получении токена GigaChat ({type(e).__name__})")
+        if resp.status_code >= 400:
+            raise LLMError(f"GigaChat OAuth: HTTP {resp.status_code} — {resp.text[:300]}")
+        try:
+            data = resp.json()
+            _token = data["access_token"]
+        except Exception:
+            raise LLMError(f"GigaChat OAuth: неожиданный ответ — {resp.text[:300]}")
+        expires = data.get("expires_at", 0)
+        if expires > 10**12:  # миллисекунды
+            _token_expires_at = expires / 1000
+        elif expires:  # секунды
+            _token_expires_at = float(expires)
+        else:
+            _token_expires_at = time.time() + 30 * 60
+        return _token
+
+
+def _available_models(token: str) -> list[str]:
+    """Список моделей, доступных этому ключу (GET /v1/models). Успешный результат кэшируем."""
+    global _discovered_models
+    if _discovered_models:
+        return _discovered_models
+    try:
+        resp = requests.get(
+            f"{_API_BASE}/models",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=15,
             verify=config.GIGACHAT_SSL_VERIFY,
         )
-        resp.raise_for_status()
-        data = resp.json()
-        _token = data["access_token"]
-        # expires_at — unix-время; подстраховка на 30 минут жизни токена
-        _token_expires_at = float(data.get("expires_at", time.time() + 30 * 60) / 1000) \
-            if data.get("expires_at", 0) > 10**12 else float(data.get("expires_at", time.time() + 30 * 60))
-        return _token
+        if resp.status_code < 400:
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            ids = [str(it.get("id", "")).strip() for it in items if isinstance(it, dict)]
+            ids = [i for i in ids if i]
+            if ids:
+                _discovered_models = ids
+                return ids
+    except Exception:
+        pass
+    return []
 
 
 def chat(user_messages: list[dict], context: str, max_tokens: int = 700) -> tuple[str, int]:
     """Один запрос к LLM. Возвращает (ответ, потраченные токены).
 
     user_messages: [{"role": "user"|"assistant", "text": "..."}] — история ученика.
+    Порядок моделей: уже проверенная → настроенная (.env) → реальный список ключа
+    (GET /v1/models) → резервные кандидаты. При 404 про модель — следующая.
     """
+    global _active_model
     if _demo_mode():
         return _demo_reply(user_messages, context), 0
 
@@ -102,27 +163,55 @@ def chat(user_messages: list[dict], context: str, max_tokens: int = 700) -> tupl
         payload_messages.append({"role": role, "content": m["text"][:2000]})
 
     token = _get_token()
-    resp = requests.post(
-        f"{_API_BASE}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": config.GIGACHAT_MODEL,
-            "messages": payload_messages,
-            "max_tokens": max_tokens,
-            "temperature": 0.5,
-        },
-        timeout=60,
-        verify=config.GIGACHAT_SSL_VERIFY,
+    discovered = _available_models(token)
+    candidates = [
+        m
+        for m in dict.fromkeys([_active_model, config.GIGACHAT_MODEL, *discovered, *_MODEL_CANDIDATES])
+        if m
+    ]
+
+    last_error = "не было попыток"
+    for model in candidates:
+        try:
+            resp = requests.post(
+                f"{_API_BASE}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "model": model,
+                    "messages": payload_messages,
+                    "max_tokens": max_tokens,
+                    "stream": False,
+                },
+                timeout=90,
+                verify=config.GIGACHAT_SSL_VERIFY,
+            )
+        except requests.RequestException as e:
+            raise LLMError(f"сбой соединения с GigaChat ({type(e).__name__})")
+        if resp.status_code in (400, 404) and "model" in resp.text.lower():
+            last_error = f"модель {model}: HTTP {resp.status_code} — {resp.text[:300]}"
+            continue  # такой модели нет у этого ключа — пробуем следующую
+        if resp.status_code >= 400:
+            raise LLMError(f"GigaChat chat: HTTP {resp.status_code} — {resp.text[:400]}")
+        try:
+            data = resp.json()
+            answer = (data["choices"][0]["message"]["content"] or "").strip()
+        except Exception:
+            raise LLMError(f"GigaChat chat: неожиданный формат ответа — {resp.text[:400]}")
+        if not answer:
+            raise LLMError("GigaChat chat: пустой ответ модели")
+        _active_model = model
+        print(f"[llm] ответила модель: {model}", flush=True)
+        usage = data.get("usage", {}) or {}
+        return answer, int(usage.get("total_tokens", 0))
+
+    raise LLMError(
+        f"модели из списка недоступны у этого ключа ({last_error}). "
+        "Прогони диагностику из инструкции — она напечатает список моделей ключа"
     )
-    resp.raise_for_status()
-    data = resp.json()
-    answer = data["choices"][0]["message"]["content"].strip()
-    usage = data.get("usage", {}) or {}
-    tokens = int(usage.get("total_tokens", 0))
-    return answer, tokens
 
 
 # ---------------------------------------------------------------------------
@@ -134,8 +223,8 @@ def _demo_reply(user_messages: list[dict], context: str) -> str:
     if any(w in last for w in refusal_marks):
         return (
             "Я не могу написать работу за тебя — это твоя работа, и ценность проекта именно "
-            "в том, что ты делаешь его сам. Но я помогу не застрять:\n"
-            "• сформулировать цель своими словами — отвечь на вопрос: «Что я хочу выяснить и зачем?»\n"
+            "в том, что ты делаешь сам. Но я помогу не застрять:\n"
+            "• сформулировать цель своими словами — отвечай на вопрос: «Что я хочу выяснить и зачем?»\n"
             "• разбить работу на понятные этапы\n"
             "• проверить то, что ты уже написал, — укажу замечания списком\n"
             "Напиши, на каком ты этапе и что уже получилось — разберёмся вместе."

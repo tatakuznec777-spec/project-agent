@@ -21,7 +21,7 @@ STORAGE_DIR = Path(os.getenv("STORAGE_DIR", str(BASE_DIR / "storage")))
 
 # --- LLM ---
 GIGACHAT_AUTH_KEY = os.getenv("GIGACHAT_AUTH_KEY", "").strip()
-GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat").strip()
+GIGACHAT_MODEL = os.getenv("GIGACHAT_MODEL", "GigaChat-3-Ultra").strip()
 GIGACHAT_SSL_VERIFY = os.getenv("GIGACHAT_SSL_VERIFY", "0") == "1"
 LLM_MOCK = os.getenv("LLM_MOCK", "0") == "1"
 

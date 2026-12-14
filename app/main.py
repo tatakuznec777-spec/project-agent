@@ -311,6 +311,8 @@ def chat(
             [{"role": m.role, "text": m.text} for m in history] + [{"role": "user", "text": body.message}],
             context=ctx,
         )
+    except llm.LLMError as e:
+        raise HTTPException(502, f"ИИ-сервис вернул ошибку: {e}")
     except Exception:
         raise HTTPException(502, "ИИ-сервис временно недоступен, попробуй ещё раз чуть позже")
 
