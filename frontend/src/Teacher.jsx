@@ -17,6 +17,8 @@ function ProjectView({ token, project, onBack }) {
   const [students, setStudents] = useState([]);
   const [stats, setStats] = useState(null);
   const [summaries, setSummaries] = useState([]);
+  const [past, setPast] = useState([]);
+  const [showPast, setShowPast] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -29,7 +31,7 @@ function ProjectView({ token, project, onBack }) {
       const st = await api(`/api/projects/${project.id}/stats`, { token });
       setStats(st);
       const sm = await api(`/api/projects/${project.id}/summaries`, { token });
-      setSummaries(sm || []);
+      setPast(sm || []);
     } catch (e) {
       setError(e.message);
     }
@@ -58,7 +60,12 @@ function ProjectView({ token, project, onBack }) {
         token,
         body: { student_id: student.id },
       });
-      setSummaries((prev) => [r, ...prev]);
+      setSummaries([r]); // экран чистится: видна только свежая сводка
+      setShowPast(false);
+      setTimeout(
+        () => document.getElementById("summaries")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        60
+      );
     } catch (e) {
       setError(e.message);
     } finally {
@@ -82,7 +89,7 @@ function ProjectView({ token, project, onBack }) {
         <div className="linkbox">{link}</div>
         <div className="row" style={{ marginTop: 10 }}>
           <button className="btn" onClick={copyLink}>{copied ? "Скопировано ✓" : "Скопировать ссылку"}</button>
-          <button className="btn ghost" onClick={() => window.open(link, "_blank")}>Открыть как ученик</button>
+          <button className="btn ghost" onClick={() => window.open(`${link}?fresh=1`, "_blank")}>Открыть как ученик</button>
         </div>
       </div>
 
@@ -136,14 +143,34 @@ function ProjectView({ token, project, onBack }) {
       </div>
 
       <div className="card">
-        <h3>Сводки для учителя</h3>
-        {!summaries.length && <p className="muted small">Нажми «Сводка» у ученика — агент подготовит отчёт: где застрял и что делать дальше.</p>}
+        <h3 id="summaries">Сводки для учителя</h3>
+        {!summaries.length && !showPast && (
+          <p className="muted small">Нажми «Сводка» у ученика — агент подготовит отчёт: где застрял и что делать дальше.</p>
+        )}
         {summaries.map((s) => (
           <div key={s.id} className="summary-box">
             <b>{nameOf(s.student_id)}</b> · {new Date(s.created_at).toLocaleString("ru-RU")}
             <div style={{ marginTop: 6 }}>{s.text}</div>
           </div>
         ))}
+        {past.length > 0 && (
+          <>
+            <button
+              className="btn ghost sm"
+              style={{ marginTop: 8 }}
+              onClick={() => setShowPast((v) => !v)}
+            >
+              {showPast ? "Скрыть предыдущие" : `Показать предыдущие (${past.length})`}
+            </button>
+            {showPast &&
+              past.map((s) => (
+                <div key={s.id} className="summary-box">
+                  <b>{nameOf(s.student_id)}</b> · {new Date(s.created_at).toLocaleString("ru-RU")}
+                  <div style={{ marginTop: 6 }}>{s.text}</div>
+                </div>
+              ))}
+          </>
+        )}
       </div>
     </div>
   );

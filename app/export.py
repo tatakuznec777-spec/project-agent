@@ -3,6 +3,7 @@
 
 fpdf2 + шрифт DejaVuSans (кириллица) из папки fonts/ — работает локально на любой ОС.
 """
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -32,7 +33,7 @@ class _PDF(FPDF):
         self.set_font("DejaVu", size=8)
         self.set_text_color(140, 140, 140)
         title = self.project_title[:48]
-        self.cell(0, 10, f"«ПроГи - Агент сопровождения проектной работы» · {title} · стр. {self.page_no()}",
+        self.cell(0, 10, f"«ПроГи» · агент сопровождения проектной работы · {title} · стр. {self.page_no()}",
                   align="C")
 
 
@@ -94,7 +95,9 @@ def build_project_pdf(
     if remarks:
         for i, r in enumerate(remarks, 1):
             mark = "✓ " if r.get("resolved") else ""
-            _mc(pdf, 5.5, f"{i}. {mark}{r.get('text', '')}")
+            # убираем нумерацию модели — своя скобочная нумерация в PDF
+            clean = re.sub(r"^\s*\d+[.)]\s*", "", str(r.get("text", "")))
+            _mc(pdf, 5.5, f"{i}. {mark}{clean}")
     else:
         _mc(pdf, 5.5, "Замечаний нет — черновик не проверялся или правки приняты.")
 

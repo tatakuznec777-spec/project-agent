@@ -8,6 +8,7 @@
 - /api/student/* — чеклист, чат с агентом, источники, черновик, квоты
 - /api/health    — статус сервиса (режим LLM, версия)
 """
+import random
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -228,14 +229,22 @@ def join(body: JoinIn, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.token == body.token.strip()).first()
     if not project:
         raise HTTPException(404, "Проект не найден: проверь ссылку")
-    student = Student(
-        project_id=project.id,
-        nickname=body.nickname.strip()[:64],
-        token=security.new_token(24),
+    nickname = body.nickname.strip()[:64]
+    # Вернувшийся ученик: то же имя в том же проекте = тот же ученик (прогресс и чат на месте).
+    # Сравниваем в Python: SQLite lower() не сворачивает кириллицу.
+    classmates = db.query(Student).filter(Student.project_id == project.id).all()
+    student = next(
+        (s for s in classmates if s.nickname.strip().casefold() == nickname.casefold()), None
     )
-    db.add(student)
-    db.commit()
-    db.refresh(student)
+    if not student:
+        student = Student(
+            project_id=project.id,
+            nickname=nickname,
+            token=security.new_token(24),
+        )
+        db.add(student)
+        db.commit()
+        db.refresh(student)
     return JoinOut(
         student_token=student.token,
         nickname=student.nickname,
@@ -282,20 +291,57 @@ def set_stage(
 
 
 # --- Страховка фасилитации: ловим готовые формулировки цели в ответе модели ---
-_GOAL_LINE = re.compile(
-    r"(?im)^\s*(?:цель|гипотеза|исследовательский\s+вопрос)(?:\s+проекта)?\s*[:：]"
-    r"|^\s*[«\"'“]?\s*(?:изучить|исследовать|провести|выяснить|определить|установить|проанализировать)\b"
+# --- Страховка фасилитации v3: ловим ГОТОВУЮ цель в любых обёртках ---
+_GOAL_VERBS = (
+    "изучить|исследовать|выявить|установить|определить|проанализировать|"
+    "понять|сформулировать|раскрыть|доказать|сравнить|выяснить|провести"
 )
+_GOAL_HEAD = re.compile(
+    r"(?im)^\s*(?:цель|гипотеза|исследовательский\s+вопрос)(?:\s+проекта|моего\s+исследования)?\s*[:：]"
+)
+_GOAL_LINE = re.compile(rf"(?im)^[#>*\s«\"'“\-\–—]*(?:{_GOAL_VERBS})\b")
 _GOAL_PHRASE = re.compile(
-    r"(?i)(можно\s+сформулировать\s+так|попробуй\s+сформулировать\s+цель|"
-    r"сформулируем\s+цель|цель\s+должна\s+быть\s*:|вот\s+вариант(?:ы)?\s+цели|"
-    r"предлагаю\s+такую\s+цель|напиши\s+цель\s+примерно\s+так)"
+    r"(?i)(?:цель\s+(?:моего\s+)?исследования\s*[–—-]|"
+    r"предлага[юеи]\s+такой\s+вариант|улучшенный\s+вариант\s+твоей\s+цели|"
+    r"вариант\s+твоей\s+цели|другой\s+вариант\s*[:：]|"
+    r"можно\s+сформулировать\s+так|попробуй\s+сформулировать\s+цель|"
+    r"сформулируем\s+цель|цель\s+должна\s+быть\s*:|напиши\s+цель\s+примерно\s+так|"
+    r"вот\s+вариант(?:ы)?\s+цели|предлагаю\s+такую\s+цель)"
+)
+_GOAL_STOP = set(
+    "и в на с для у о что как при за от но а же бы ли не его её их мы ты я вы к по из до это "
+    "также очень между через вокруг под над".split()
 )
 
 
-def _ready_goal(text: str) -> bool:
+def _norm_words(text: str) -> list:
+    return [
+        w
+        for w in re.findall(r"[\wа-яёА-ЯЁ0-9]+", text.lower())
+        if w not in _GOAL_STOP
+    ]
+
+
+def _is_echo(line: str, user_text: str) -> bool:
+    """Строка повторяет то, что ученик написал сам, — эхо его слов, а не готовая цель."""
+    lw = _norm_words(line)
+    uw = set(_norm_words(user_text))
+    if not lw or not uw:
+        return False
+    hit = sum(1 for w in lw if w in uw)
+    return hit / len(lw) >= 0.75
+
+
+def _ready_goal(text: str, user_text: str = "") -> bool:
     """Эвристика: ответ содержит готовую цель/гипотезу — нарушение принципа фасилитатора."""
-    return bool(_GOAL_LINE.search(text) or _GOAL_PHRASE.search(text))
+    if _GOAL_PHRASE.search(text):
+        return True
+    for line in text.splitlines():
+        if (_GOAL_HEAD.match(line) or _GOAL_LINE.match(line)) and not _is_echo(
+            line, user_text
+        ):
+            return True
+    return False
 
 
 @app.post("/api/student/chat", response_model=ChatOut)
@@ -321,6 +367,13 @@ def chat(
     history = list(reversed(history))
 
     ctx = context.build_context(db, student, project, body.stage_key)
+    first_name = student.nickname.strip().split()[0]
+    ctx += (
+        f"\nИмя ученика: {first_name}. Обращайся к нему по имени там, где это естественно "
+        "(приветствие, подсказки). Если по имени непонятен пол — обращайся нейтрально («ты», «твой»); "
+        "если понятен — согласуй слова по роду. Не спрашивай и не уточняй пол отдельно, "
+        "не обсуждай имя. Только имя, без фамилии."
+    )
 
     db.add(Message(student_id=student.id, stage_key=body.stage_key, role="user", text=body.message))
     db.commit()
@@ -330,7 +383,7 @@ def chat(
     ]
     try:
         reply, tokens = llm.chat(user_turns, context=ctx)
-        if _ready_goal(reply):
+        if _ready_goal(reply, body.message):
             # модель всё же выдала готовую цель — одна повторная попытка с корректировкой
             corrected, tokens2 = llm.chat(
                 user_turns
@@ -348,10 +401,16 @@ def chat(
                 context=ctx,
             )
             tokens += tokens2
-            if _ready_goal(corrected):
-                reply = (
-                    "Сформулируй цель своими словами — я проверю, помогу точнее "
-                    "и подтвержу, когда черновик будет готов."
+            if _ready_goal(corrected, body.message):
+                reply = random.choice(
+                    [
+                        "Прежде чем двигаться дальше: напиши цель своими словами, хотя бы одним "
+                        "предложением — я поправлю формулировку вместе с тобой.",
+                        "Готовый вариант я не дам — в этом весь смысл. Опиши одной-двумя "
+                        "фразами, что хочешь изучить, и мы доработаем.",
+                        "Здесь ты главный: сформулируй цель сам (с моими вопросами это "
+                        "проще, чем кажется) — проверю и подскажу, что уточнить.",
+                    ]
                 )
             else:
                 reply = corrected

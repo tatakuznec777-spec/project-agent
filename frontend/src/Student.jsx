@@ -36,10 +36,14 @@ function JoinForm({ linkToken, onJoined }) {
     <div className="page center">
       <div className="card narrow">
         <h1>Вход в проект</h1>
-        <p className="muted small">Введи имя — без пароля. Учитель видит только его.</p>
+        <p className="muted small">
+          Введи <b>имя и фамилию</b> (или имя с первой буквой фамилии) — чтобы двое с одинаковым
+          именем не смешались. Без пароля. Уже работал над проектом? Введи <b>то же самое имя</b> —
+          прогресс, черновик и чат вернутся.
+        </p>
         <form onSubmit={join}>
-          <label>Твоё имя (никнейм)</label>
-          <input value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="Саша" required maxLength={64} />
+          <label>Твоё имя (как к тебе обращается учитель)</label>
+          <input value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="Саша Крылов или Саша К." required maxLength={64} />
           {error && <div className="err">{error}</div>}
           <button className="btn" disabled={busy} style={{ width: "100%", marginTop: 14 }}>
             {busy ? "Вхожу…" : "Войти в проект"}
@@ -50,7 +54,7 @@ function JoinForm({ linkToken, onJoined }) {
   );
 }
 
-function Chat({ token, stage }) {
+function Chat({ token, stage, name }) {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
@@ -95,7 +99,7 @@ function Chat({ token, stage }) {
       <div className="chat-scroll" ref={scrollRef}>
         {!messages.length && (
           <div className="msg ai">
-            Привет! Я — агент сопровождения. Помогу с этапом «{STAGE_TITLES[stage]}»: задам вопросы и проверю текст, но писать за тебя не буду 🙂 Напиши, с чего начнём.
+            Привет{name ? `, ${name}` : ""}! Я — агент сопровождения. Помогу с этапом «{STAGE_TITLES[stage]}»: задам вопросы и проверю текст, но писать за тебя не буду 🙂 Напиши, с чего начнём. Обсудили что-то важное — перенеси это во вкладку «Черновик»: из неё соберётся PDF.
           </div>
         )}
         {messages.map((m, i) => (
@@ -247,6 +251,16 @@ function Draft({ token }) {
           <h3 style={{ margin: 0 }}>Черновик работы</h3>
           <span className="chip gray">версия {version}</span>
         </div>
+        <div
+          className="card"
+          style={{ margin: "8px 0 0", padding: "10px 12px", background: "var(--orange-l)", borderColor: "#f3d5ad" }}
+        >
+          <b>Что делать:</b> 1️⃣ перенеси сюда из чата цель, план, методы и выводы → 2️⃣
+          «Сохранить» → 3️⃣ «Проверить у агента» → 4️⃣ прочитай замечания справа и <b>внеси
+          правки в текст</b> → 5️⃣ повтори проверку, пока замечания не закроются → 6️⃣ жми
+          «Принято» <b>только после правки</b> — учитель видит, что принято. Именно этот текст
+          уходит в PDF, чат — нет.
+        </div>
         <textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -282,7 +296,13 @@ function Draft({ token }) {
 
 export default function Student() {
   const { token: linkToken } = useParams();
-  const [stoken, setStoken] = useState(localStorage.getItem("pa_s") || "");
+  const [stoken, setStoken] = useState(() => {
+    // ?fresh=1 — «войти другим» (кнопка учителя): чистим память браузера, покажем форму входа
+    if (new URLSearchParams(window.location.search).get("fresh") === "1") {
+      localStorage.removeItem("pa_s");
+    }
+    return localStorage.getItem("pa_s") || "";
+  });
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("chat");
@@ -291,6 +311,13 @@ export default function Student() {
   async function load(token) {
     try {
       const d = await api("/api/student/project", { token });
+      // Сохранённый ученик — из ДРУГОГО проекта? Ссылка чужая → чистим память и показываем вход
+      if (linkToken && d.project?.token && d.project.token !== linkToken) {
+        localStorage.removeItem("pa_s");
+        setStoken("");
+        setData(null);
+        return;
+      }
       setData(d);
       const first = (d.stages || []).find((s) => s.status !== "done");
       if (first) setStage(first.key);
@@ -367,6 +394,18 @@ export default function Student() {
 
       {error && <div className="err">{error}</div>}
 
+      <div
+        className="card"
+        style={{ marginBottom: 14, background: "var(--orange-l)", borderColor: "#f3d5ad" }}
+      >
+        <b>📖 Как работать:</b> 1️⃣ обсуди этап в чате с агентом →{" "}
+        2️⃣ перенеси главное (цель, план, методы, выводы) во вкладку{" "}
+        <b>«Черновик»</b> → 3️⃣ нажми <b>«Проверить у агента»</b> и закрой замечания →{" "}
+        4️⃣ отметь этап <b>«готово»</b> → 5️⃣ кнопка <b>«Экспорт PDF»</b> соберёт черновик,
+        замечания и источники в один файл. <b>Чат в PDF не попадает — всё важное фиксируй в
+        черновике!</b>
+      </div>
+
       <div className="student-layout">
         <div className="card">
           <h3>Чеклист проекта</h3>
@@ -409,7 +448,7 @@ export default function Student() {
             <button className={`tab ${tab === "sources" ? "active" : ""}`} onClick={() => setTab("sources")}>📚 Источники</button>
             <button className={`tab ${tab === "draft" ? "active" : ""}`} onClick={() => setTab("draft")}>📝 Черновик и проверка</button>
           </div>
-          {tab === "chat" && <Chat token={stoken} stage={stage} />}
+          {tab === "chat" && <Chat token={stoken} stage={stage} name={data ? data.nickname : ""} />}
           {tab === "sources" && <Sources token={stoken} />}
           {tab === "draft" && <Draft token={stoken} />}
         </div>
