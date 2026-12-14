@@ -20,7 +20,7 @@ export default function App() {
       <div className="topbar">
         <Link to="/" className="brand">
           <span className="brand-dot" />
-          Агент сопровождения проектной работы
+          ПроГи - агент сопровождения проектной работы
         </Link>
         <span className="topbar-tag">хакатон «ИИ для образования»</span>
       </div>
