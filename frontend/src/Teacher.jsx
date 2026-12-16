@@ -90,6 +90,18 @@ function ProjectView({ token, project, onBack }) {
         <div className="row" style={{ marginTop: 10 }}>
           <button className="btn" onClick={copyLink}>{copied ? "Скопировано ✓" : "Скопировать ссылку"}</button>
           <button className="btn ghost" onClick={() => window.open(`${link}?fresh=1`, "_blank")}>Открыть как ученик</button>
+          <button
+            className="btn ghost"
+            onClick={async () => {
+              try {
+                await download(`/api/projects/${project.id}/report/pdf`, token, "отчёт_проекта.pdf");
+              } catch (e) {
+                setError(e.message);
+              }
+            }}
+          >
+            ⬇ Отчёт PDF
+          </button>
         </div>
       </div>
 

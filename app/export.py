@@ -122,3 +122,75 @@ def build_project_pdf(
         color=GRAY,
     )
     return bytes(pdf.output())
+
+
+def build_teacher_report_pdf(
+    *,
+    project_title: str,
+    project_description: str,
+    teacher_login: str,
+    students: list[dict],
+    summaries: list[dict],
+) -> bytes:
+    """Отчёт учителя: проект, ученики с прогрессом, последние сводки агента."""
+    pdf = _PDF(format="A4")
+    pdf.project_title = (project_title or "Проект").replace("\n", " ").strip()[:60]
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.add_font("DejaVu", "", str(FONTS_DIR / "DejaVuSans.ttf"))
+    pdf.add_font("DejaVu", "B", str(FONTS_DIR / "DejaVuSans-Bold.ttf"))
+    pdf.add_page()
+
+    _mc(pdf, 8, "Отчёт учителя", font_style="B", size=15, color=TEAL_D)
+    _mc(
+        pdf,
+        5.5,
+        f"Проект: {project_title}\n"
+        f"Куратор: {teacher_login}\n"
+        f"Дата экспорта: {datetime.now():%d.%m.%Y %H:%M}",
+    )
+    if project_description:
+        _mc(pdf, 5.5, "Описание: " + project_description[:600], color=GRAY)
+
+    # --- ученики ---
+    _section(pdf, f"Ученики ({len(students)})")
+    if not students:
+        _mc(pdf, 5.5, "Учеников пока нет — отправь ссылку-вход классу.")
+    for i, s in enumerate(students, 1):
+        _mc(pdf, 6, f"{i}. {s['nickname']} — {s['done']}/7 этапов готово", font_style="B")
+        stages_line = "; ".join(
+            ("✓" if st == "done" else "•" if st == "in_progress" else "—") + " " + title
+            for title, st in s["stages"]
+        )
+        _mc(pdf, 5, stages_line, color=GRAY)
+        act = s.get("last_activity")
+        _mc(
+            pdf,
+            5,
+            f"Последняя активность: {act:%d.%m.%Y %H:%M}" if act else "Активности пока не было",
+            color=GRAY,
+        )
+
+    # --- сводки ---
+    _section(pdf, "Сводки агента (последние)")
+    if summaries:
+        for sm in summaries:
+            created = sm.get("created_at")
+            date_str = created.strftime("%d.%m.%Y %H:%M") if hasattr(created, "strftime") else str(created or "")
+            _mc(pdf, 5.5, f"{sm['nickname']} · {date_str}", font_style="B", color=TEAL_D)
+            text = str(sm.get("text", "")).strip()
+            _mc(pdf, 5.5, (text[:600] + "…") if len(text) > 600 else text)
+    else:
+        _mc(pdf, 5.5, "Сводок ещё нет — нажми «Сводка» у ученика в кабинете.")
+
+    _section(pdf, "Лимиты ИИ класса")
+    _mc(pdf, 5.5, "6 запросов/мин и 80/день на каждого ученика; счёт ведётся на сервере.")
+
+    pdf.ln(6)
+    _mc(
+        pdf,
+        5,
+        "Документ сгенерирован сервисом «ПроГи — агент сопровождения проектной работы».",
+        size=8.5,
+        color=GRAY,
+    )
+    return bytes(pdf.output())

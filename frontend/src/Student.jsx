@@ -180,11 +180,15 @@ function Sources({ token }) {
     <div>
       <div className="row between">
         <p className="muted small" style={{ margin: 0 }}>
-          Загрузи статью или документ (TXT, PDF, DOCX, PPTX до 10 МБ) — агент будет опираться на них в проверке.
+          Форматы: TXT · MD · PDF · DOCX · PPTX — файл <b>до 10 МБ</b>.
+          <br />
+          Текст из файла обрезается до 30 000 знаков — этого хватает для проверки.
+          <br />
+          Агент опирается <b>только</b> на загруженные файлы: цитаты и цифры берутся оттуда.
         </p>
         <label className="btn orange file-btn">
           Загрузить файл
-          <input type="file" accept=".txt,.pdf,.docx,.pptx" onChange={upload} />
+          <input type="file" accept=".txt,.md,.pdf,.docx,.pptx" onChange={upload} />
         </label>
       </div>
       {error && <div className="err">{error}</div>}
@@ -287,7 +291,19 @@ function Draft({ token }) {
           onChange={(e) => setContent(e.target.value)}
           placeholder="Пиши цель, план, выводы здесь. Агент проверит логику и полноту — но текст твой."
           style={{ marginTop: 8, minHeight: 260 }}
+          maxLength={100000}
         />
+        <div
+          className="muted small"
+          style={{
+            textAlign: "right",
+            marginTop: 4,
+            color: content.length > 95000 ? "var(--orange)" : undefined,
+          }}
+        >
+          Символов: {content.length.toLocaleString("ru-RU")} / 100 000
+          {content.length > 95000 ? " — скоро предел, сохрани главное" : ""}
+        </div>
         <div className="row" style={{ marginTop: 8 }}>
           <button className="btn" onClick={save} disabled={saving}>{saving ? "Сохраняю…" : "Сохранить"}</button>
           <button className="btn orange" onClick={check} disabled={checking}>

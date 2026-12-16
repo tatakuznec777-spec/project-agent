@@ -396,11 +396,13 @@ def chat(
     ctx = context.build_context(db, student, project, body.stage_key)
     first_name = student.nickname.strip().split()[0]
     ctx += (
-        f"\nИмя ученика: {first_name}. Используй имя максимум один раз в начале ответа "
-        "и только как приветствие («Федя, …»). ЗАПРЕЩЕНЫ конструкции «вопросы для [имя]», "
-        "«задания для [имя]», «для [имя]:» — обращайся просто «ты». Если по имени непонятен пол — "
-        "нейтральные формы («ты», «твой»); если понятен — согласуй по роду. Не спрашивай и не "
-        "уточняй пол и имя отдельно, не обсуждай имя, без фамилии."
+        f"\nИмя ученика: {first_name}. Используй ТОЛЬКО это имя: начинай ответ с "
+        f"«{first_name}, …» максимум один раз, дальше — просто «ты». "
+        "Другие имена в ответах ЗАПРЕЩЕНЫ — не бери их из примеров и не придумывай. "
+        "ЗАПРЕЩЕНЫ конструкции «вопросы для [имя]», «задания для [имя]», «для [имя]:». "
+        "Если по имени непонятен пол — нейтральные формы («ты», «твой»); если понятен — "
+        "согласуй по роду. Не спрашивай и не уточняй пол и имя отдельно, не обсуждай имя, "
+        "без фамилии."
     )
 
     db.add(Message(student_id=student.id, stage_key=body.stage_key, role="user", text=body.message))
@@ -744,6 +746,71 @@ def export_pdf(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="project_{student.id}.pdf"'},
+    )
+
+
+@app.get("/api/projects/{project_id}/report/pdf")
+def teacher_report_pdf(
+    project_id: int,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Отчёт учителя в PDF: проект, прогресс всех учеников, последние сводки."""
+    from app.export import build_teacher_report_pdf
+
+    project = _get_own_project(db, teacher, project_id)
+    students = (
+        db.query(Student)
+        .filter(Student.project_id == project.id)
+        .order_by(Student.nickname)
+        .all()
+    )
+    students_data = []
+    for st in students:
+        rows = db.query(StageProgress).filter(StageProgress.student_id == st.id).all()
+        progress = {r.stage_key: r.status for r in rows}
+        stages = stages_with_status(progress)
+        last = (
+            db.query(Message)
+            .filter(Message.student_id == st.id)
+            .order_by(Message.created_at.desc())
+            .first()
+        )
+        students_data.append(
+            {
+                "nickname": st.nickname,
+                "done": sum(1 for s in stages if s["status"] == "done"),
+                "stages": [(s["title"], s["status"]) for s in stages],
+                "last_activity": last.created_at if last else None,
+            }
+        )
+    names = {st.id: st.nickname for st in students}
+    last_summaries = (
+        db.query(Summary)
+        .filter(Summary.project_id == project.id)
+        .order_by(Summary.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    summaries_data = [
+        {
+            "nickname": names.get(sm.student_id, f"#{sm.student_id}"),
+            "created_at": sm.created_at,
+            "text": sm.text,
+        }
+        for sm in last_summaries
+    ]
+    pdf_bytes = build_teacher_report_pdf(
+        project_title=project.title,
+        project_description=project.description or "",
+        teacher_login=teacher.login,
+        students=students_data,
+        summaries=summaries_data,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="report_project_{project.id}.pdf"'},
     )
 
 
