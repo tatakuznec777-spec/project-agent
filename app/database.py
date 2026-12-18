@@ -29,3 +29,13 @@ def init_db():
     from app import models  # noqa: F401  (регистрация моделей)
     config.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
+    # миграция: колонка structure (шаблон разделов учителя) появилась позже таблицы
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        cols = [row[1] for row in conn.exec_driver_sql("PRAGMA table_info(projects)")]
+        if "structure" not in cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE projects ADD COLUMN structure TEXT NOT NULL DEFAULT ''"
+            )
+            conn.commit()

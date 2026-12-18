@@ -12,6 +12,33 @@ const STAGE_TITLES = {
   defense: "Защита",
 };
 
+// Мостик «этап → разделы»: какими разделами черновика занимаемся на этапе
+const STAGE_SECTIONS = {
+  goal: ["Актуальность", "Проблема", "Гипотеза", "Цель"],
+  plan: ["Задачи", "Методы"],
+  sources: [],
+  draft: ["Основная часть", "Глава 1", "Вывод к главе 1", "Глава 2", "Вывод к главе 2"],
+  check: ["Заключение"],
+  format: [],
+  defense: [],
+};
+const STAGE_SECTIONS_NOTE = {
+  sources: "выписки из источников пригодятся в Главе 1",
+  format: "сверка всех разделов + список литературы",
+  defense: "тезисы: цель, метод, находки, выводы",
+};
+
+// «Что на выходе» — короткая подпись результата этапа в чеклисте
+const STAGE_OUTCOME = {
+  goal: "на выходе: цель + вопрос",
+  plan: "на выходе: методы и план",
+  sources: "на выходе: файлы и выписки",
+  draft: "на выходе: текст, замечания закрыты",
+  check: "на выходе: проверка логики",
+  format: "на выходе: оформление и правила",
+  defense: "на выходе: PDF и тезисы",
+};
+
 // Локальное вступление агента при входе на этап (без запроса к ИИ)
 const STAGE_INTRO = {
   goal:
@@ -19,13 +46,13 @@ const STAGE_INTRO = {
   plan:
     "Этап «План и методы»: выбери метод (анкетирование, анализ публикаций, наблюдение) и наметь шаги исследования. Итоговый план зафиксируй в «Черновике».",
   sources:
-    "Этап «Источники и материалы»: во вкладке «Источники» загрузи файлы (TXT, PDF, DOCX, PPTX). Из источников потом возьмём цифры и факты — что взял, записывай в «Черновик».",
+    "Этап «Источники и материалы»: во вкладке «Источники» загрузи файлы (TXT, PDF, DOCX, PPTX). Из источников потом возьмём цифры и факты — что взял, записывай в «Черновик». Файлы можно добавлять постепенно, в течение всей работы — не всё сразу.",
   draft:
     "Этап «Черновик работы»: перенеси из чата цель, план, методы и первые выводы в поля «Черновика», нажми «Сохранить», затем «Проверить у агента».",
   check:
     "Этап «Проверка логики»: читай замечания справа, вноси правки в «Черновик» и проверяй повторно, пока все замечания не закроются. «Принято» — только после правки.",
   format:
-    "Этап «Оформление и список литературы»: проверь ссылки на источники и оформление списка литературы в «Черновике» — по требованиям ГОСТ/ГОСТ Р 2.105.",
+    "Этап «Оформление и список литературы»: проверь ссылки на источники и оформление списка литературы в «Черновике» — по правилам: автор, название, издание, год; для сайтов — дата обращения.",
   defense:
     "Этап «Защита»: собери в «Черновике» тезисы выступления — цель, метод, находки, выводы. Проверь «Экспорт PDF» и готовь короткий рассказ: 3–5 минут.",
 };
@@ -146,6 +173,7 @@ function Sources({ token }) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
+  const [drag, setDrag] = useState(false);
 
   async function load() {
     try {
@@ -159,8 +187,7 @@ function Sources({ token }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function upload(e) {
-    const file = e.target.files?.[0];
+  async function uploadFile(file) {
     if (!file) return;
     setError("");
     setOk("");
@@ -173,11 +200,32 @@ function Sources({ token }) {
     } catch (e2) {
       setError(e2.message);
     }
+  }
+
+  async function upload(e) {
+    const file = e.target.files?.[0];
+    await uploadFile(file);
     e.target.value = "";
   }
 
   return (
-    <div>
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDrag(true);
+      }}
+      onDragLeave={() => setDrag(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDrag(false);
+        uploadFile(e.dataTransfer.files?.[0]);
+      }}
+      style={
+        drag
+          ? { outline: "2px dashed var(--teal)", outlineOffset: 6, borderRadius: 12 }
+          : undefined
+      }
+    >
       <div className="row between">
         <p className="muted small" style={{ margin: 0 }}>
           Форматы: TXT · MD · PDF · DOCX · PPTX — файл <b>до 10 МБ</b>.
@@ -185,11 +233,29 @@ function Sources({ token }) {
           Текст из файла обрезается до 30 000 знаков — этого хватает для проверки.
           <br />
           Агент опирается <b>только</b> на загруженные файлы: цитаты и цифры берутся оттуда.
+          <br />
+          Файл можно <b>перетащить мышкой</b> прямо в эту вкладку.
         </p>
         <label className="btn orange file-btn">
           Загрузить файл
           <input type="file" accept=".txt,.md,.pdf,.docx,.pptx" onChange={upload} />
         </label>
+      </div>
+      <div
+        className="card"
+        style={{ margin: "10px 0", padding: "10px 12px", background: "var(--orange-l)", borderColor: "#f3d5ad" }}
+      >
+        <b>🧭 Что делать с источником:</b>
+        <ol style={{ margin: "6px 0 0", paddingLeft: 20 }}>
+          <li>Прочитай и найди <b>цифры и утверждения</b> по твоей теме — выдели их.</li>
+          <li>Запиши в «Черновик», <b>что взял и откуда</b> (автор, название, год) — это будущие ссылки.</li>
+          <li>Сомневаешься в выводе? Спроси агента и <b>приложи цитату из файла</b> — скажет, подтверждается ли.</li>
+          <li>Нужен новый источник? Скажи агенту тему — он подскажет, <b>что искать</b> (поисковые слова), а искать и читать будешь сам.</li>
+        </ol>
+        <div className="small" style={{ marginTop: 6 }}>
+          ⏱ <b>Работа с источниками — не разовая:</b> возвращайся в течение проекта, добавляй
+          хотя бы 1–2 источника в неделю, читай по частям и записывай выписки в «Черновик» сразу.
+        </div>
       </div>
       {error && <div className="err">{error}</div>}
       {ok && <div className="ok">{ok}</div>}
@@ -206,8 +272,49 @@ function Sources({ token }) {
   );
 }
 
-function Draft({ token }) {
+// Разбор сохранённого текста «## Раздел …» в поля шаблона учителя
+function parseFields(text, names) {
+  if (!text.includes("## ")) {
+    // старый черновик без разделов — кладём в первый раздел, остальные пустые
+    return [[names[0], (text || "").trim()], ...names.slice(1).map((n) => [n, ""])];
+  }
+  const parts = text.split(/^## /m);
+  const map = {};
+  const extra = [];
+  if (parts[0] && parts[0].trim()) map[names[0]] = parts[0].trim();
+  for (const p of parts.slice(1)) {
+    const nl = p.indexOf("\n");
+    const name = (nl === -1 ? p : p.slice(0, nl)).trim();
+    const val = (nl === -1 ? "" : p.slice(nl + 1)).trim();
+    if (!name) continue;
+    if (names.includes(name)) map[name] = map[name] ? `${map[name]}\n${val}` : val;
+    else extra.push([name, val]);
+  }
+  return [...names.map((n) => [n, map[n] || ""]), ...extra];
+}
+
+// Подсказки к разделам — из «Образца оформления» и методички школы
+const SECTION_HINTS = {
+  "Актуальность": "почему именно сейчас и именно вам стоит изучать эту тему",
+  "Проблема": "что не так в текущей ситуации — противоречие, которое вы исследуете",
+  "Гипотеза": "предположение, которое нужно доказать",
+  "Цель": "желаемый конечный результат: изучить, выявить, разработать, создать, доказать. Одна чёткая цель",
+  "Задачи": "что сделать, чтобы цель достиглась? Минимум 3 задачи",
+  "Методы": "как собираете информацию: анкетирование, интервью, анализ источников, наблюдение…",
+  "Ожидаемые результаты": "что получится в итоге: выводы, таблицы, диаграммы, макет…",
+  "Основная часть": "краткое вступление к главам (можно не заполнять — если всё расписано в главах)",
+  "Глава 1": "теоретическая часть: что уже известно по теме — обзор источников и литературы",
+  "Вывод к главе 1": "мини-вывод: 1–2 абзаца — итог главы 1",
+  "Глава 2": "практическая часть: твоя работа — опрос, данные, эксперимент, результаты",
+  "Вывод к главе 2": "мини-вывод: 1–2 абзаца — итог главы 2",
+  "Заключение": "напомни цель и задачи и сделай вывод по КАЖДОЙ задаче",
+  "Приложение": "таблицы, опросы, фотографии — при необходимости",
+  "Список литературы": "список собирается из вкладки «Источники» — здесь не дублируй",
+};
+
+function Draft({ token, project }) {
   const [content, setContent] = useState("");
+  const [fields, setFields] = useState(null); // null = обычное поле; иначе [[раздел, текст], …]
   const [version, setVersion] = useState(0);
   const [remarks, setRemarks] = useState([]);
   const [error, setError] = useState("");
@@ -220,6 +327,11 @@ function Draft({ token }) {
       const d = await api("/api/student/draft", { token });
       setContent(d.content || "");
       setVersion(d.version || 0);
+      const names = (project?.structure || "")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      setFields(names.length ? parseFields(d.content || "", names) : null);
       setRemarks(await api("/api/student/remarks", { token }));
     } catch (e) {
       setError(e.message);
@@ -235,7 +347,11 @@ function Draft({ token }) {
     setError("");
     setOk("");
     try {
-      const d = await api("/api/student/draft", { method: "POST", token, body: { content } });
+      const payload = fields
+        ? fields.map(([n, v]) => `## ${n}\n${v}`).join("\n\n")
+        : content;
+      const d = await api("/api/student/draft", { method: "POST", token, body: { content: payload } });
+      setContent(payload);
       setVersion(d.version);
       setOk(`Сохранено (версия ${d.version})`);
     } catch (e) {
@@ -250,6 +366,13 @@ function Draft({ token }) {
     setError("");
     setOk("");
     try {
+      if (fields) {
+        // при шаблоне разделов сначала сохраняем поля, потом проверяем сохранённое
+        const payload = fields.map(([n, v]) => `## ${n}\n${v}`).join("\n\n");
+        const d = await api("/api/student/draft", { method: "POST", token, body: { content: payload } });
+        setContent(payload);
+        setVersion(d.version);
+      }
       const r = await api("/api/student/draft/check", { method: "POST", token });
       setRemarks((prev) => [...r.remarks, ...prev]);
       setOk(`Агент нашёл замечаний: ${r.remarks.length}`);
@@ -286,13 +409,40 @@ function Draft({ token }) {
           «Принято» <b>только после правки</b> — учитель видит, что принято. Именно этот текст
           уходит в PDF, чат — нет.
         </div>
-        <textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          placeholder="Пиши цель, план, выводы здесь. Агент проверит логику и полноту — но текст твой."
-          style={{ marginTop: 8, minHeight: 260 }}
-          maxLength={100000}
-        />
+        {fields ? (
+          <div style={{ marginTop: 8 }}>
+            <div className="small muted" style={{ marginBottom: 6 }}>
+              Разделы из положения твоей школы — заполняй по порядку. Текст останется в PDF.
+            </div>
+            {fields.map(([name, val], i) => (
+              <div key={name} className="card" style={{ margin: "0 0 8px", padding: "8px 12px" }}>
+                <b>{name}</b>
+                {SECTION_HINTS[name] && (
+                  <div className="small muted" style={{ marginBottom: 4 }}>
+                    {SECTION_HINTS[name]}
+                  </div>
+                )}
+                <textarea
+                  value={val}
+                  onChange={(e) =>
+                    setFields(fields.map((f, j) => (j === i ? [f[0], e.target.value] : f)))
+                  }
+                  style={{ minHeight: 80, width: "100%", marginTop: 4, boxSizing: "border-box" }}
+                  maxLength={100000}
+                  placeholder="Текст раздела…"
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder="Пиши цель, план, выводы здесь. Агент проверит логику и полноту — но текст твой."
+            style={{ marginTop: 8, minHeight: 260 }}
+            maxLength={100000}
+          />
+        )}
         <div
           className="muted small"
           style={{
@@ -344,6 +494,7 @@ export default function Student() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState("chat");
   const [stage, setStage] = useState("goal");
+  const [descOpen, setDescOpen] = useState(false);
 
   async function load(token) {
     try {
@@ -374,6 +525,12 @@ export default function Student() {
     try {
       await api("/api/student/stage", { method: "POST", token: stoken, body: { stage_key: key, status } });
       await load(stoken);
+      // «Отметить готово» → автоматом открываем следующий незакрытый этап: школьник не теряет нить
+      if (status === "done") {
+        const idx = stages.findIndex((s) => s.key === key);
+        const next = stages.slice(idx + 1).find((s) => s.status !== "done");
+        if (next) setStage(next.key);
+      }
     } catch (e) {
       setError(e.message);
     }
@@ -429,7 +586,71 @@ export default function Student() {
         <div className="stages-done-bar"><div style={{ width: `${(doneCount / 7) * 100}%` }} /></div>
       </div>
 
+      {doneCount === 7 && (
+        <div
+          className="card"
+          style={{ marginBottom: 14, background: "#e7f7ef", borderColor: "var(--green)" }}
+        >
+          <b>🎉 Все 7 этапов готовы!</b> Нажми «⬇ Экспорт PDF» в шапке — соберёт черновик,
+          замечания и источники в один файл. Такой PDF ученик показывает учителю и родителям.
+        </div>
+      )}
+
       {error && <div className="err">{error}</div>}
+
+      {(project.description || project.requirements) && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="row between">
+            <b>📋 Описание проекта — задал учитель</b>
+            {(project.description || "").length > 160 && (
+              <button className="btn ghost sm" onClick={() => setDescOpen((v) => !v)}>
+                {descOpen ? "Свернуть" : "Показать полностью"}
+              </button>
+            )}
+          </div>
+          {project.description && (
+            <p
+              className="muted small"
+              style={{
+                margin: "6px 0 4px",
+                whiteSpace: "pre-wrap",
+                ...(descOpen
+                  ? {}
+                  : {
+                      display: "-webkit-box",
+                      WebkitLineClamp: 3,
+                      WebkitBoxOrient: "vertical",
+                      overflow: "hidden",
+                    }),
+              }}
+            >
+              {project.description}
+            </p>
+          )}
+          {project.requirements && (
+            <>
+              <b className="small">Требования к работе:</b>
+              <p
+                className="muted small"
+                style={{
+                  margin: "2px 0 0",
+                  whiteSpace: "pre-wrap",
+                  ...(descOpen
+                    ? {}
+                    : {
+                        display: "-webkit-box",
+                        WebkitLineClamp: 3,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
+                      }),
+                }}
+              >
+                {project.requirements}
+              </p>
+            </>
+          )}
+        </div>
+      )}
 
       <div
         className="card"
@@ -453,7 +674,30 @@ export default function Student() {
               onClick={() => setStage(s.key)}
             >
               <span className="stage-num">{s.status === "done" ? "✓" : i + 1}</span>
-              <span>{s.title}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div>{s.title}</div>
+                <div style={{ fontSize: 11, fontWeight: 400, opacity: 0.75 }}>
+                  {STAGE_OUTCOME[s.key]}
+                </div>
+                {(() => {
+                  const struct = ((data?.project?.structure) || "")
+                    .split("\n")
+                    .map((x) => x.trim().toLowerCase())
+                    .filter(Boolean);
+                  const secs = struct.length
+                    ? (STAGE_SECTIONS[s.key] || []).filter((n) => struct.includes(n.toLowerCase()))
+                    : [];
+                  const note = STAGE_SECTIONS_NOTE[s.key];
+                  if (!secs.length && !note) return null;
+                  return (
+                    <div style={{ fontSize: 11, fontWeight: 400, opacity: 0.65 }}>
+                      {secs.length > 0 && <>заполняем: {secs.join(" · ")}</>}
+                      {secs.length > 0 && note && <> — </>}
+                      {note}
+                    </div>
+                  );
+                })()}
+              </div>
               <span className="stage-status">
                 {s.status === "done" ? "готово" : s.status === "in_progress" ? "в работе" : ""}
               </span>
@@ -487,7 +731,7 @@ export default function Student() {
           </div>
           {tab === "chat" && <Chat token={stoken} stage={stage} name={data ? data.nickname : ""} />}
           {tab === "sources" && <Sources token={stoken} />}
-          {tab === "draft" && <Draft token={stoken} />}
+          {tab === "draft" && <Draft token={stoken} project={data?.project} />}
         </div>
       </div>
     </div>

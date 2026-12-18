@@ -188,6 +188,23 @@ function ProjectView({ token, project, onBack }) {
   );
 }
 
+// Дефолтный шаблон разделов — из «Образца оформления» школы (учитель правит)
+const DEFAULT_SECTIONS = [
+  "Актуальность",
+  "Проблема",
+  "Гипотеза",
+  "Цель",
+  "Задачи",
+  "Методы",
+  "Ожидаемые результаты",
+  "Основная часть",
+  "Глава 1",
+  "Вывод к главе 1",
+  "Глава 2",
+  "Вывод к главе 2",
+  "Заключение",
+].join("\n");
+
 export default function Teacher() {
   const [token, setToken] = useState(localStorage.getItem("pa_t") || "");
   const [me, setMe] = useState(null);
@@ -201,6 +218,9 @@ export default function Teacher() {
   const [openId, setOpenId] = useState(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [structure, setStructure] = useState(DEFAULT_SECTIONS);
+  const [extracting, setExtracting] = useState(false);
+  const [extractMsg, setExtractMsg] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -237,15 +257,41 @@ export default function Teacher() {
     }
   }
 
+  async function extractStructure(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExtracting(true);
+    setError("");
+    setExtractMsg("");
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await api("/api/teacher/extract-structure", { method: "POST", token, form: fd });
+      setStructure(r.sections.join("\n"));
+      setExtractMsg(`Нашёл ${r.sections.length} разделов — проверь и поправь при необходимости.`);
+    } catch (e2) {
+      setError(e2.message);
+    } finally {
+      setExtracting(false);
+      e.target.value = "";
+    }
+  }
+
   async function createProject(e) {
     e.preventDefault();
     setError("");
     setCreating(true);
     try {
-      const p = await api("/api/projects", { method: "POST", token, body: { title, description } });
+      const p = await api("/api/projects", {
+        method: "POST",
+        token,
+        body: { title, description, structure },
+      });
       setProjects((prev) => [p, ...prev]);
       setTitle("");
       setDescription("");
+      setStructure(DEFAULT_SECTIONS);
+      setExtractMsg("");
       setOpenId(p.id);
     } catch (e2) {
       setError(e2.message);
@@ -314,6 +360,29 @@ export default function Teacher() {
               <div>
                 <label>Описание / задание учителя</label>
                 <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Что должен исследовать ученик" />
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}>
+                <label>Структура разделов черновика (по одному в строке)</label>
+                <textarea
+                  value={structure}
+                  onChange={(e) => setStructure(e.target.value)}
+                  rows={7}
+                  placeholder={"Введение\nОсновная часть\nЗаключение\nСписок литературы"}
+                />
+                <div className="row" style={{ marginTop: 6, alignItems: "center", gap: 10 }}>
+                  <label className="btn sm" style={{ marginBottom: 0, cursor: "pointer" }}>
+                    {extracting ? "Извлекаю…" : "📄 Извлечь структуру из файла школы"}
+                    <input type="file" accept=".pdf,.docx,.txt,.md" onChange={extractStructure} hidden />
+                  </label>
+                  <span className="small muted">Положение/методичка → ИИ выделит разделы → ты подтвердишь</span>
+                </div>
+                {extractMsg && (
+                  <div className="small" style={{ color: "var(--green)", marginTop: 4 }}>{extractMsg}</div>
+                )}
+                <div className="small muted" style={{ marginTop: 4 }}>
+                  Разделы станут полями черновика ученика — ровно как в положении твоей школы.
+                  Оставь пустым — черновик будет обычным одним полем.
+                </div>
               </div>
               <div className="row">
                 <button className="btn" disabled={creating}>{creating ? "Создаю…" : "Создать проект"}</button>

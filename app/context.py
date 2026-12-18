@@ -6,6 +6,19 @@ from app.models import Draft, Project, Source, StageProgress, Student
 from app.stages import STAGE_TITLES
 
 
+# Мостик «этап → разделы»: какими разделами черновика занимаемся на этапе.
+# Имена должны совпадать с разделами из структуры учителя — несовпавшие просто не предложим.
+STAGE_SECTIONS: dict[str, list[str]] = {
+    "goal": ["Актуальность", "Проблема", "Гипотеза", "Цель"],
+    "plan": ["Задачи", "Методы"],
+    "sources": [],
+    "draft": ["Основная часть", "Глава 1", "Вывод к главе 1", "Глава 2", "Вывод к главе 2"],
+    "check": ["Заключение"],
+    "format": [],
+    "defense": [],
+}
+
+
 def build_context(db: Session, student: Student, project: Project, stage_key: str) -> str:
     """Контекст: проект, этап, прогресс, источники, черновик — как ДАННЫЕ для промпта."""
     lines: list[str] = []
@@ -14,6 +27,20 @@ def build_context(db: Session, student: Student, project: Project, stage_key: st
         lines.append(f"Описание проекта: {project.description[:500]}")
     if project.requirements:
         lines.append(f"Требования к работе: {project.requirements[:500]}")
+    if project.structure:
+        secs = " / ".join(s.strip() for s in project.structure.splitlines() if s.strip())
+        lines.append(
+            f"Разделы шаблона работы (ученик заполняет их в черновике): {secs[:400]}"
+        )
+        have = {s.strip().casefold() for s in project.structure.splitlines() if s.strip()}
+        matched = [s for s in STAGE_SECTIONS.get(stage_key, []) if s.casefold() in have]
+        if matched:
+            lines.append(
+                "На этом этапе с учеником работаем над разделами: "
+                + ", ".join(matched)
+                + " — направляй его к заполнению этих разделов черновика "
+                "(поля в «Черновике» названы так же)."
+            )
     if project.deadline:
         lines.append(f"Срок сдачи: {project.deadline.isoformat()}")
 

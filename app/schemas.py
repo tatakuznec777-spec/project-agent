@@ -26,6 +26,7 @@ class ProjectCreate(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(default="", max_length=4000)
     requirements: str = Field(default="", max_length=4000)
+    structure: str = Field(default="", max_length=8000)
     deadline: date | None = None
 
 
@@ -34,6 +35,7 @@ class ProjectOut(BaseModel):
     title: str
     description: str
     requirements: str
+    structure: str
     deadline: date | None
     token: str
     created_at: datetime

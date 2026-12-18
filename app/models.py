@@ -33,6 +33,7 @@ class Project(Base):
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text, default="")
     requirements: Mapped[str] = mapped_column(Text, default="")
+    structure: Mapped[str] = mapped_column(Text, default="")  # шаблон разделов (по одному в строке)
     deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
     token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

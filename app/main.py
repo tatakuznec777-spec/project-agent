@@ -144,6 +144,7 @@ def create_project(
         title=body.title,
         description=body.description,
         requirements=body.requirements,
+        structure=body.structure,
         deadline=body.deadline,
         token=security.new_token(24),
     )
@@ -151,6 +152,33 @@ def create_project(
     db.commit()
     db.refresh(project)
     return project
+
+
+@app.post("/api/teacher/extract-structure")
+def extract_structure_endpoint(
+    file: UploadFile = File(...),
+    teacher: Teacher = Depends(get_current_teacher),
+):
+    """Извлекает структуру разделов из положения/методички школы (PDF/DOCX/TXT/MD).
+
+    Учитель загружает документ → ИИ предлагает список разделов → учитель
+    подтверждает/правит в форме создания проекта. Скан без текста → ошибка.
+    """
+    data = file.file.read()
+    text = parsing.extract_text(file.filename or "dokument.txt", data)
+    if not text or len(text.strip()) < 200:
+        raise HTTPException(
+            400,
+            "Из файла не удалось извлечь текст (возможно, скан или картинка). "
+            "Впиши разделы вручную в поле структуры.",
+        )
+    sections = llm.extract_structure(text)
+    if not sections:
+        raise HTTPException(
+            502,
+            "ИИ не смог выделить структуру из документа — впиши разделы вручную.",
+        )
+    return {"sections": sections}
 
 
 @app.get("/api/projects", response_model=list[ProjectOut])

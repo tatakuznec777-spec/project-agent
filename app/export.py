@@ -85,10 +85,26 @@ def build_project_pdf(
         _mc(pdf, 6, f"{label}   {st.get('title', st.get('key', ''))}",
             font_style="B", color=color)
 
-    # --- черновик ---
+    # --- черновик (заголовки разделов «## …» печатаются жирным) ---
     _section(pdf, "Черновик работы")
     text = (draft_text or "").strip()
-    _mc(pdf, 5.5, text if text else "(черновик пока пуст — ученик работает над текстом)")
+    if not text:
+        _mc(pdf, 5.5, "(черновик пока пуст — ученик работает над текстом)")
+    else:
+        para: list[str] = []
+
+        def _flush() -> None:
+            if para:
+                _mc(pdf, 5.5, "\n".join(para))
+                para.clear()
+
+        for line in text.splitlines():
+            if line.startswith("## "):
+                _flush()
+                _mc(pdf, 5.5, line[3:].strip(), font_style="B")
+            else:
+                para.append(line)
+        _flush()
 
     # --- замечания ---
     _section(pdf, "Замечания агента")
