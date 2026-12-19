@@ -12,7 +12,6 @@
 > допускается «по ссылке **или** развёрнутый локально»).
 
 ## Возможности (MVP)
-
 - Проект от учителя → персональная ссылка-вход для ученика, **без регистрации**
 - Чеклист из 7 этапов: цель → план → источники → черновик → проверка → оформление → защита
 - Чат с ИИ-агентом: наводящие вопросы и чеклисты — **агент не пишет работу за ученика**
@@ -24,24 +23,21 @@
 - Лимиты LLM на пользователя: 6/мин, 80/день, бюджет токенов — счёт в БД
 
 ## Стек
-
-| Слой     | Технологии                                                                  |
-| -------- | --------------------------------------------------------------------------- |
-| Фронтенд | React 18 + Vite (SPA: кабинет учителя, чеклист, чат, редактор)              |
-| Бэкенд   | Python 3.10+, FastAPI, SQLAlchemy, Pydantic                                 |
-| БД       | SQLite (файл `data.db`, без внешних сервисов)                               |
-| LLM      | GigaChat API (`api.giga.chat`): OAuth, `/v1/chat/completions`, `/v1/models` |
-| Парсинг  | pypdf, python-docx, python-pptx                                             |
-| Экспорт  | fpdf2 + шрифт DejaVu (кириллица) — папка `fonts/`                           |
+| Слой | Технологии |
+|---|---|
+| Фронтенд | React 18 + Vite (SPA: кабинет учителя, чеклист, чат, редактор) |
+| Бэкенд | Python 3.10+, FastAPI, SQLAlchemy, Pydantic |
+| БД | SQLite (файл `data.db`, без внешних сервисов) |
+| LLM | GigaChat API (`api.giga.chat`): OAuth, `/v1/chat/completions`, `/v1/models` |
+| Парсинг | pypdf, python-docx, python-pptx |
+| Экспорт | fpdf2 + шрифт DejaVu (кириллица) — папка `fonts/` |
 
 ## Быстрый старт
 
 ### Требования
-
 Python 3.10+, Node 20+.
 
 ### 1. Клонирование и переменные окружения
-
 ```bash
 git clone https://github.com/tatakuznec777-spec/project-agent.git
 cd project-agent
@@ -49,7 +45,6 @@ cp .env.example .env        # вписать GIGACHAT_AUTH_KEY (см. ниже)
 ```
 
 ### 2. Бэкенд
-
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
@@ -57,15 +52,12 @@ uvicorn app.main:app --reload          # http://localhost:8000
 ```
 
 ### 3. Фронтенд (второй терминал)
-
 ```bash
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
-
 Открой http://localhost:5173 — кабинет учителя. Ссылка для ученика создаётся в кабинете.
 
 ### Ключ GigaChat
-
 1. [developers.sber.ru](https://developers.sber.ru) → вход по Сбер ID → проект **GigaChat API** →
    «Настройки API» → **Authorization key** (показывается один раз!).
 2. Вписать в `.env`: `GIGACHAT_AUTH_KEY=...` (scope `GIGACHAT_API_PERS` — физлица).
@@ -74,17 +66,15 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 4. **Ключ никогда не коммитится** — только `.env` (в `.gitignore`), в репо `.env.example`.
 
 ### Переменные окружения
-
-| Переменная                                | Назначение                   | По умолчанию                                      |
-| ----------------------------------------- | ---------------------------- | ------------------------------------------------- |
-| `GIGACHAT_AUTH_KEY`                       | ключ авторизации GigaChat    | — (пусто → demo-режим с заглушкой)                |
-| `GIGACHAT_MODEL`                          | желаемая модель              | `GigaChat-3-Ultra` (при недоступности — fallback) |
-| `LLM_MOCK`                                | `1` — demo-режим без сети    | `0`                                               |
-| `LLM_LIMIT_PER_MIN` / `LLM_LIMIT_PER_DAY` | лимиты LLM на пользователя   | `6` / `80`                                        |
-| `STORAGE_DIR`                             | папка загруженных источников | `./storage`                                       |
+| Переменная | Назначение | По умолчанию |
+|---|---|---|
+| `GIGACHAT_AUTH_KEY` | ключ авторизации GigaChat | — (пусто → demo-режим с заглушкой) |
+| `GIGACHAT_MODEL` | желаемая модель | `GigaChat-3-Ultra` (при недоступности — fallback) |
+| `LLM_MOCK` | `1` — demo-режим без сети | `0` |
+| `LLM_LIMIT_PER_MIN` / `LLM_LIMIT_PER_DAY` | лимиты LLM на пользователя | `6` / `80` |
+| `STORAGE_DIR` | папка загруженных источников | `./storage` |
 
 ## Структура проекта
-
 ```
 ├── app/                # FastAPI: маршруты, LLM-клиент, лимиты, парсинг, PDF
 │   ├── main.py         # 27 маршрутов API
@@ -99,7 +89,6 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
 
 ## API (основное)
-
 `POST /api/auth/register|login` · `GET /api/auth/me` · `POST/GET /api/projects` ·
 `GET /api/projects/{id}/students|stats|summaries` · `POST /api/projects/{id}/summary` ·
 `POST /api/join` · `GET /api/student/project` · `POST /api/student/stage|chat` ·
@@ -108,7 +97,6 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 Полная документация: `http://localhost:8000/docs` (Swagger).
 
 ## Безопасность
-
 - **Принцип фасилитатора:** агент не пишет текст работы и не даёт готовых ответов — только
   наводящие вопросы, чеклисты и замечания; цитаты — из загруженных источников.
 - **Инструкции — только в system-промпте** (защита от prompt injection).
@@ -118,11 +106,9 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 - **ПДн (152-ФЗ):** минимум полей (никнейм, без ФИО), ключ только в `.env`, проекты изолированы.
 
 ## Тестирование генерации
-
 - `python check_llm_offline.py` — офлайн-прогон LLM-цепочки (OAuth → fallback → кэш модели).
 - 10 фиксированных сценариев генерации (отказ от написания работы, провокация, инъекция,
-  логическая дыра, лимиты, p95 < 10 с) — таблица в `docs/llm_tests.md` _(готовится)_.
+  логическая дыра, лимиты, p95 < 10 с) — таблица в `docs/llm_tests.md` *(готовится)*.
 
 ## Лицензия
-
-MIT · Участник хакатона: _(ФИО — вписать)_
+MIT · Участник хакатона: *(ФИО — вписать)*

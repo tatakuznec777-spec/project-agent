@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api, download } from "./api";
 
 function Dots({ progress }) {
@@ -13,7 +13,7 @@ function Dots({ progress }) {
   );
 }
 
-function ProjectView({ token, project, onBack }) {
+function ProjectView({ token, project, onBack, attention = [] }) {
   const [students, setStudents] = useState([]);
   const [stats, setStats] = useState(null);
   const [summaries, setSummaries] = useState([]);
@@ -22,6 +22,9 @@ function ProjectView({ token, project, onBack }) {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [chatFor, setChatFor] = useState(null); // id ученика с раскрытой перепиской
+  const [chatMsgs, setChatMsgs] = useState([]);
+  const [chatLoading, setChatLoading] = useState(false);
   const link = `${window.location.origin}/p/${project.token}`;
 
   async function load() {
@@ -75,12 +78,51 @@ function ProjectView({ token, project, onBack }) {
 
   const nameOf = (id) => (students.find((s) => s.id === id) || {}).nickname || `#${id}`;
 
+  async function toggleChat(s) {
+    if (chatFor === s.id) {
+      setChatFor(null);
+      setChatMsgs([]);
+      return;
+    }
+    setChatFor(s.id);
+    setChatMsgs([]);
+    setChatLoading(true);
+    try {
+      const r = await api(`/api/projects/${project.id}/students/${s.id}/messages`, { token });
+      setChatMsgs(r.messages || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
   return (
     <div>
       <div className="row between" style={{ marginBottom: 12 }}>
         <button className="btn ghost sm" onClick={onBack}>← Все проекты</button>
         <span className="chip">{students.length} ученик(ов)</span>
       </div>
+
+      {attention.length > 0 && (
+        <div
+          className="card"
+          style={{ marginBottom: 14, background: "var(--orange-l)", borderColor: "var(--orange)" }}
+        >
+          <b>⚠ Требует внимания</b>
+          <div style={{ marginTop: 6 }}>
+            {attention.map((a, i) => (
+              <div key={i} className="small" style={{ padding: "3px 0" }}>
+                <b>{a.nickname}</b> — {a.icon} {a.text}
+              </div>
+            ))}
+          </div>
+          <div className="small muted" style={{ marginTop: 6 }}>
+            Считается автоматически при открытии кабинета: не заходил ≥3 дн., застрял на этапе ≥2 дн.,
+            этапы «готово» при пустом черновике, вброс длинного текста.
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <h2>{project.title}</h2>
@@ -124,7 +166,8 @@ function ProjectView({ token, project, onBack }) {
             {students.map((s) => {
               const stRow = (stats?.students || []).find((x) => x.id === s.id) || {};
               return (
-                <tr key={s.id}>
+                <Fragment key={s.id}>
+                <tr>
                   <td><b>{s.nickname}</b></td>
                   <td><Dots progress={s.progress} /></td>
                   <td>{stRow.stages_done ?? s.done_count}/7</td>
@@ -138,8 +181,49 @@ function ProjectView({ token, project, onBack }) {
                     >
                       {busyId === s.id ? "Генерация…" : "Сводка"}
                     </button>
+                    <button
+                      className="btn sm"
+                      style={{ marginLeft: 6 }}
+                      onClick={() => toggleChat(s)}
+                      title="Переписка ученика с агентом"
+                    >
+                      💬 Чат
+                    </button>
                   </td>
                 </tr>
+                {chatFor === s.id && (
+                  <tr>
+                    <td colSpan={6} style={{ background: "#f6f8fa", padding: "10px 14px" }}>
+                      <div className="small muted" style={{ marginBottom: 6 }}>
+                        Переписка с агентом
+                        {chatLoading ? " — загружаю…" : ` — ${chatMsgs.length} сообщ.`}
+                        {" "}· видит только учитель
+                      </div>
+                      <div style={{ maxHeight: 340, overflowY: "auto" }}>
+                        {chatMsgs.map((m, i) => (
+                          <div key={i} style={{ margin: "7px 0" }}>
+                            <span
+                              className="chip"
+                              style={{
+                                marginRight: 8,
+                                background: m.role === "user" ? "var(--sky)" : "var(--green)",
+                              }}
+                            >
+                              {m.role === "user" ? s.nickname : "агент"}
+                            </span>
+                            <span className="small" style={{ whiteSpace: "pre-wrap" }}>
+                              {m.text}
+                            </span>
+                          </div>
+                        ))}
+                        {!chatLoading && !chatMsgs.length && (
+                          <span className="small muted">Сообщений пока нет.</span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               );
             })}
             {!students.length && (
@@ -222,6 +306,7 @@ export default function Teacher() {
   const [extracting, setExtracting] = useState(false);
   const [extractMsg, setExtractMsg] = useState("");
   const [creating, setCreating] = useState(false);
+  const [attention, setAttention] = useState([]);
 
   useEffect(() => {
     if (!token) return;
@@ -238,6 +323,9 @@ export default function Teacher() {
     api("/api/projects", { token })
       .then(setProjects)
       .catch((e) => setError(e.message));
+    api("/api/teacher/attention", { token })
+      .then((d) => setAttention(d.items || []))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me]);
 
@@ -347,7 +435,12 @@ export default function Teacher() {
       {error && <div className="err">{error}</div>}
 
       {open ? (
-        <ProjectView token={token} project={open} onBack={() => setOpenId(null)} />
+        <ProjectView
+          token={token}
+          project={open}
+          onBack={() => setOpenId(null)}
+          attention={attention.filter((a) => a.project_id === open.id)}
+        />
       ) : (
         <>
           <div className="card">
@@ -399,6 +492,18 @@ export default function Teacher() {
                 <div className="row between">
                   <div>
                     <b>{p.title}</b>
+                    {(() => {
+                      const n = attention.filter((a) => a.project_id === p.id).length;
+                      return n ? (
+                        <span
+                          className="chip"
+                          style={{ marginLeft: 8, background: "var(--orange-l)", color: "var(--orange)" }}
+                          title="Ученики требуют внимания"
+                        >
+                          ⚠ {n}
+                        </span>
+                      ) : null;
+                    })()}
                     <div className="small muted">создан {new Date(p.created_at).toLocaleDateString("ru-RU")}</div>
                   </div>
                   <div className="row">

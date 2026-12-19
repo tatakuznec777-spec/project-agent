@@ -15,7 +15,7 @@ const STAGE_TITLES = {
 // Мостик «этап → разделы»: какими разделами черновика занимаемся на этапе
 const STAGE_SECTIONS = {
   goal: ["Актуальность", "Проблема", "Гипотеза", "Цель"],
-  plan: ["Задачи", "Методы"],
+  plan: ["Задачи", "Методы", "Ожидаемые результаты"],
   sources: [],
   draft: ["Основная часть", "Глава 1", "Вывод к главе 1", "Глава 2", "Вывод к главе 2"],
   check: ["Заключение"],
@@ -44,7 +44,7 @@ const STAGE_INTRO = {
   goal:
     "Этап «Цель и вопрос исследования»: расскажи, что хочешь выяснить, — я задам уточняющие вопросы. Цель напиши САМ, я проверю и помогу доработать. Если в шаблоне есть «Актуальность» и «Проблема» — заполни и их. Готовое перенеси в «Черновик» и нажми «Сохранить».",
   plan:
-    "Этап «План и методы»: выбери метод (анкетирование, анализ публикаций, наблюдение) и наметь шаги исследования. Итоговый план зафиксируй в «Черновике».",
+    "Этап «План и методы»: выбери метод — анкетирование, анализ публикаций, наблюдение, интервью, статистика (и т.д., это лишь примеры, методов больше) — и наметь шаги. Задачи, методы и ожидаемые результаты зафиксируй в «Черновике» (разделы «Задачи», «Методы», «Ожидаемые результаты»).",
   sources:
     "Этап «Источники и материалы»: во вкладке «Источники» загрузи файлы (TXT, PDF, DOCX, PPTX). Из источников потом возьмём цифры и факты — что взял, записывай в «Черновик». Файлы можно добавлять постепенно, в течение всей работы — не всё сразу.",
   draft:
@@ -321,6 +321,9 @@ function Draft({ token, project }) {
   const [ok, setOk] = useState("");
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autosaved, setAutosaved] = useState("");
+  const savedRef = useRef(""); // последний сохранённый payload — чтобы не дёргать автосейв зря
+  const latestRef = useRef(""); // текущий payload — дозапись при уходе со вкладки
 
   async function load() {
     try {
@@ -331,7 +334,13 @@ function Draft({ token, project }) {
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean);
-      setFields(names.length ? parseFields(d.content || "", names) : null);
+      const parsed = names.length ? parseFields(d.content || "", names) : null;
+      setFields(parsed);
+      const canon = parsed
+        ? parsed.map(([n, v]) => `## ${n}\n${v}`).join("\n\n")
+        : d.content || "";
+      savedRef.current = canon;
+      latestRef.current = canon;
       setRemarks(await api("/api/student/remarks", { token }));
     } catch (e) {
       setError(e.message);
@@ -341,6 +350,45 @@ function Draft({ token, project }) {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Автосохранение: 2.5 секунды тишины после правок → тихо сохраняем, текст не теряется
+  useEffect(() => {
+    const payload = fields
+      ? fields.map(([n, v]) => `## ${n}\n${v}`).join("\n\n")
+      : content;
+    latestRef.current = payload;
+    if (!payload || payload === savedRef.current) return;
+    const t = setTimeout(async () => {
+      try {
+        const d = await api("/api/student/draft", {
+          method: "POST",
+          token,
+          body: { content: payload },
+        });
+        savedRef.current = payload;
+        setVersion(d.version);
+        setAutosaved(
+          `автосохранено в ${new Date().toLocaleTimeString("ru-RU", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}`
+        );
+      } catch {
+        /* тихо: останется ручное сохранение кнопкой */
+      }
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [fields, content, token]);
+
+  // Страховка при переключении вкладки: дозаписываем то, что не успели сохранить
+  useEffect(() => {
+    return () => {
+      const payload = latestRef.current;
+      if (payload && payload !== savedRef.current) {
+        api("/api/student/draft", { method: "POST", token, body: { content: payload } }).catch(() => {});
+      }
+    };
+  }, [token]);
 
   async function save() {
     setSaving(true);
@@ -352,6 +400,7 @@ function Draft({ token, project }) {
         : content;
       const d = await api("/api/student/draft", { method: "POST", token, body: { content: payload } });
       setContent(payload);
+      savedRef.current = payload;
       setVersion(d.version);
       setOk(`Сохранено (версия ${d.version})`);
     } catch (e) {
@@ -371,6 +420,7 @@ function Draft({ token, project }) {
         const payload = fields.map(([n, v]) => `## ${n}\n${v}`).join("\n\n");
         const d = await api("/api/student/draft", { method: "POST", token, body: { content: payload } });
         setContent(payload);
+        savedRef.current = payload;
         setVersion(d.version);
       }
       const r = await api("/api/student/draft/check", { method: "POST", token });
@@ -393,7 +443,7 @@ function Draft({ token, project }) {
   }
 
   return (
-    <div className="grid2">
+    <div>
       <div>
         <div className="row between">
           <h3 style={{ margin: 0 }}>Черновик работы</h3>
@@ -409,13 +459,45 @@ function Draft({ token, project }) {
           «Принято» <b>только после правки</b> — учитель видит, что принято. Именно этот текст
           уходит в PDF, чат — нет.
         </div>
+        {fields && (
+          <div className="row" style={{ flexWrap: "wrap", gap: 6, margin: "10px 0 0", alignItems: "center" }}>
+            {fields.map(([n], i) => (
+              <button
+                key={n + i}
+                type="button"
+                className="chip"
+                style={{
+                  cursor: "pointer",
+                  border: "1px solid #d8dde3",
+                  background: (fields[i][1] || "").trim() ? "#e7f7ef" : "#fff",
+                }}
+                onClick={() =>
+                  document.getElementById(`sec-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" })
+                }
+              >
+                {n}
+              </button>
+            ))}
+            <span className="small muted" style={{ marginLeft: "auto" }}>
+              заполнено {fields.filter(([, v]) => (v || "").trim()).length} из {fields.length}
+            </span>
+          </div>
+        )}
         {fields ? (
-          <div style={{ marginTop: 8 }}>
-            <div className="small muted" style={{ marginBottom: 6 }}>
-              Разделы из положения твоей школы — заполняй по порядку. Текст останется в PDF.
+          <div
+            style={{
+              marginTop: 8,
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
+              gap: 10,
+              alignItems: "start",
+            }}
+          >
+            <div className="small muted" style={{ marginBottom: 2, gridColumn: "1 / -1" }}>
+              Разделы из положения твоей школы — заполняй по порядку, клик по разделу сверху ведёт к нему. Текст уходит в PDF.
             </div>
             {fields.map(([name, val], i) => (
-              <div key={name} className="card" style={{ margin: "0 0 8px", padding: "8px 12px" }}>
+              <div key={name} id={`sec-${i}`} className="card" style={{ padding: "8px 12px" }}>
                 <b>{name}</b>
                 {SECTION_HINTS[name] && (
                   <div className="small muted" style={{ marginBottom: 4 }}>
@@ -459,11 +541,16 @@ function Draft({ token, project }) {
           <button className="btn orange" onClick={check} disabled={checking}>
             {checking ? "Агент проверяет…" : "Проверить у агента"}
           </button>
+          {autosaved && (
+            <span className="small muted" style={{ alignSelf: "center" }}>
+              {autosaved}
+            </span>
+          )}
         </div>
         {error && <div className="err">{error}</div>}
         {ok && <div className="ok">{ok}</div>}
       </div>
-      <div>
+      <div style={{ marginTop: 18 }}>
         <h3>Замечания агента</h3>
         {!remarks.length && <p className="muted small">Напиши черновик и нажми «Проверить у агента» — здесь появятся замечания по логике, полноте и оформлению.</p>}
         {remarks.map((r) => (

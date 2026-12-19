@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import config, context, limits, llm, parsing, security
@@ -189,6 +190,90 @@ def list_projects(teacher: Teacher = Depends(get_current_teacher), db: Session =
         .order_by(Project.created_at.desc())
         .all()
     )
+
+
+def _attention_items(db: Session, teacher: Teacher) -> list[dict]:
+    """Сигналы «требует внимания» — считаются автоматически, без кнопок учителя.
+
+    Пороги: не заходил ≥3 дней; застрял на этапе (in_progress) ≥2 дней;
+    ≥2 этапов «готово», а черновик пуст; сообщение >1500 символов (вброс готового).
+    """
+    now = datetime.utcnow()
+    items: list[dict] = []
+    projects = db.query(Project).filter(Project.teacher_id == teacher.id).all()
+    for p in projects:
+        students = db.query(Student).filter(Student.project_id == p.id).all()
+        for st in students:
+            base = {"project_id": p.id, "project_title": p.title, "nickname": st.nickname}
+
+            # 1) давно не заходил
+            last_msg = (
+                db.query(func.max(Message.created_at))
+                .filter(Message.student_id == st.id)
+                .scalar()
+            )
+            last_src = (
+                db.query(func.max(Source.created_at))
+                .filter(Source.student_id == st.id)
+                .scalar()
+            )
+            moments = [d for d in (last_msg, last_src, st.last_active) if d]
+            last = max(moments) if moments else st.created_at
+            idle_days = (now - last).days
+            if idle_days >= 3:
+                items.append(
+                    {**base, "type": "idle", "icon": "🕐", "text": f"не заходил(а) {idle_days} дн."}
+                )
+
+            # 2) застрял на этапе
+            stuck = (
+                db.query(StageProgress)
+                .filter(StageProgress.student_id == st.id, StageProgress.status == "in_progress")
+                .all()
+            )
+            for sp in stuck:
+                d_days = (now - sp.updated_at).days
+                if d_days >= 2:
+                    title = context.STAGE_TITLES.get(sp.stage_key, sp.stage_key)
+                    items.append(
+                        {**base, "type": "stuck", "icon": "📌",
+                         "text": f"застрял(а) на этапе «{title}» {d_days} дн."}
+                    )
+
+            # 3) отмечает этапы, а черновик пуст
+            done_count = (
+                db.query(StageProgress)
+                .filter(StageProgress.student_id == st.id, StageProgress.status == "done")
+                .count()
+            )
+            draft = db.query(Draft).filter(Draft.student_id == st.id).first()
+            if done_count >= 2 and not (draft and draft.content.strip()):
+                items.append(
+                    {**base, "type": "empty", "icon": "📄",
+                     "text": f"уже {done_count} этапа готово, а черновик пуст"}
+                )
+
+            # 4) вброс готового текста одним сообщением
+            last_user = (
+                db.query(Message)
+                .filter(Message.student_id == st.id, Message.role == "user")
+                .order_by(Message.created_at.desc())
+                .first()
+            )
+            if last_user and len(last_user.text) > 1500:
+                items.append(
+                    {**base, "type": "paste", "icon": "📋",
+                     "text": f"последнее сообщение {len(last_user.text)} симв. — похоже на вброс готового текста"}
+                )
+    return items
+
+
+@app.get("/api/teacher/attention")
+def teacher_attention(
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    return {"items": _attention_items(db, teacher)}
 
 
 def _get_own_project(db: Session, teacher: Teacher, project_id: int) -> Project:
@@ -581,6 +666,33 @@ def resolve_remark(
 
 
 # ============ Саммари для учителя ============
+
+
+@app.get("/api/projects/{project_id}/students/{student_id}/messages")
+def teacher_view_messages(
+    project_id: int,
+    student_id: int,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Полная переписка ученика с агентом — для контроля учителем."""
+    _get_own_project(db, teacher, project_id)
+    student = db.get(Student, student_id)
+    if not student or student.project_id != project_id:
+        raise HTTPException(404, "Ученик не найден")
+    rows = (
+        db.query(Message)
+        .filter(Message.student_id == student_id)
+        .order_by(Message.created_at.asc())
+        .limit(300)
+        .all()
+    )
+    return {
+        "messages": [
+            {"role": r.role, "text": r.text, "created_at": r.created_at.isoformat()}
+            for r in rows
+        ]
+    }
 
 
 @app.post("/api/projects/{project_id}/summary")
